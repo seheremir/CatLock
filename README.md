@@ -8,13 +8,13 @@
 <h4 align="center">A premium, minimalist, cross-platform screen locker application with a beautiful aesthetic.</h4>
 
 <p align="center">
-  <a href="https://github.com/YOUR_GITHUB_USERNAME/CatLock/releases/latest">
+  <a href="https://github.com/seheremir/CatLock/releases/latest">
     <img src="https://img.shields.io/badge/Download-Windows-blue?style=for-the-badge&logo=windows" alt="Download for Windows">
   </a>
-  <a href="https://github.com/YOUR_GITHUB_USERNAME/CatLock/releases/latest">
+  <a href="https://github.com/seheremir/CatLock/releases/latest">
     <img src="https://img.shields.io/badge/Download-macOS-lightgrey?style=for-the-badge&logo=apple" alt="Download for macOS">
   </a>
-  <a href="https://github.com/YOUR_GITHUB_USERNAME/CatLock/releases/latest">
+  <a href="https://github.com/seheremir/CatLock/releases/latest">
     <img src="https://img.shields.io/badge/Download-Linux-yellow?style=for-the-badge&logo=linux" alt="Download for Linux">
   </a>
 </p>
@@ -34,7 +34,7 @@ CatLock is not just a screen locker; it's a visual experience. It features advan
 
 You don't need Python to run CatLock! Pre-compiled executables are available for all major operating systems.
 
-1. Go to the [Releases Page](https://github.com/YOUR_GITHUB_USERNAME/CatLock/releases/latest).
+1. Go to the [Releases Page](https://github.com/seheremir/CatLock/releases/latest).
 2. Download the version for your OS:
    - **Windows:** Download `CatLock.exe`
    - **macOS:** Download the macOS binary
@@ -49,7 +49,7 @@ If you'd like to modify CatLock or run it directly via Python (requires Python 3
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/YOUR_GITHUB_USERNAME/CatLock.git
+git clone https://github.com/seheremir/CatLock.git
 cd CatLock
 
 # 2. Install dependencies
