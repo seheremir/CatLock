@@ -5,15 +5,34 @@ from PIL import Image, ImageSequence, ImageTk
 import cv2
 import os
 import sys
-import json
+
+def resource_path(relative_path):
+    """ Get absolute path to resource, works for dev and for PyInstaller """
+    try:
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
+
 import time
 import ctypes
 import hashlib
 import math
 import threading
+import base64
+import smtplib
+from email.message import EmailMessage
 
 try:
-    from pynput import mouse, keyboard
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.backends import default_backend
+    from cryptography.hazmat.primitives import padding
+    from screeninfo import get_monitors
+except ImportError:
+    pass
+
+try:
+    from pynput import mouse, keyboard as pynput_keyboard
 except ImportError:
     pass
 
@@ -42,75 +61,158 @@ else:
     FONT_LIGHT = "Ubuntu Light"
 
 CONFIG_FILE = "config.json"
-DEFAULT_BG = "default_background.gif"
+DEFAULT_BG = resource_path("default_background.gif")
 
-# Sakura Theme Colors
-C_BG_NIGHT = "#1A1025"
-C_PANEL = "#2D1B33"
-C_CLOCK = "#FFF0F5"
-C_DATE = "#F4A7C3"
+# Theme Colors (Updated)
+C_BG_NIGHT = "#0D0A14"
+C_PANEL = "#1A1025"
+C_PANEL_BORDER = "#9C27B0" # 44 opacity handled via borders
+C_CLOCK = "#F0E6FF"
+C_DATE = "#B89CC8"
 C_ACCENT = "#E91E8C"
 C_ACCENT_HOVER = "#C2185B"
 C_ERROR = "#FF6B8A"
 C_SUCCESS = "#00E676"
 C_BORDER = "#9C27B0"
+C_ENTRY_BG = "#140D1E"
 
-EN_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+LANG = {
+    "en": {
+        "title": "CatLock",
+        "set_pwd": "Set Lock Password (Min 4):",
+        "pwd_set": "Password set. Ready to lock.",
+        "reset": "Reset All Data",
+        "bg_media": "Background Media:",
+        "browse_img": "Browse Image/GIF",
+        "browse_vid": "Browse Video",
+        "auto_lock": "Auto-Lock Timer (Minutes, 0 to disable):",
+        "lock_btn": "LOCK SCREEN",
+        "exit_btn": "EXIT APP",
+        "hint": "Tap screen to unlock",
+        "incorrect": "Incorrect Password! ({x} tries left)",
+        "lockout": "Too many attempts. Wait {x}s",
+        "unlocked": "Unlocked!",
+        "lang_toggle": "TR / EN",
+        "recovery": "Recovery Options:",
+        "sq_ph": "Security Question (e.g. First pet's name?)",
+        "sa_ph": "Security Answer",
+        "wrong_ans": "Incorrect Answer!",
+        "forgot": "Forgot Password?",
+        "email_sent": "Recovery code sent to your email!",
+        "email_fail": "Email failed. Check connection or app password.",
+        "err_short": "Password must be at least 4 chars.",
+        "err_match": "Passwords do not match.",
+        "recovery_code_prompt": "Enter the 6-digit code sent to your email:"
+    },
+    "tr": {
+        "title": "CatLock",
+        "set_pwd": "Şifre Belirle (En az 4 karakter):",
+        "pwd_set": "Şifre ayarlandı. Kilitlemeye hazır.",
+        "reset": "Tüm Verileri Sıfırla",
+        "bg_media": "Arka Plan Medyası:",
+        "browse_img": "Resim/GIF Seç",
+        "browse_vid": "Video Seç",
+        "auto_lock": "Oto-Kilit (Dakika, 0 kapatır):",
+        "lock_btn": "EKRANI KİLİTLE",
+        "exit_btn": "ÇIKIŞ YAP",
+        "hint": "Kilidi açmak için ekrana dokunun",
+        "incorrect": "Hatalı Şifre! ({x} deneme kaldı)",
+        "lockout": "Çok fazla deneme. {x} sn bekleyin",
+        "unlocked": "Kilit Açıldı!",
+        "lang_toggle": "EN / TR",
+        "recovery": "Kurtarma Seçenekleri:",
+        "sq_ph": "Güvenlik Sorusu (Örn: İlk evcil hayvanınızın adı?)",
+        "sa_ph": "Güvenlik Cevabı",
+        "wrong_ans": "Hatalı Cevap!",
+        "forgot": "Şifremi Unuttum?",
+        "email_sent": "Kurtarma kodu e-postanıza gönderildi!",
+        "email_fail": "E-posta gönderilemedi. Bağlantıyı veya uygulama şifresini kontrol edin.",
+        "err_short": "Şifre en az 4 karakter olmalıdır.",
+        "err_match": "Şifreler eşleşmiyor.",
+        "recovery_code_prompt": "E-postanıza gönderilen 6 haneli kodu girin:"
+    }
+}
 
 def get_hash(pwd):
     return hashlib.sha256(pwd.encode()).hexdigest()
+
+def get_machine_key():
+    raw_key = (os.environ.get('COMPUTERNAME', 'cat') + os.environ.get('USERNAME', 'lock')).encode()
+    return hashlib.sha256(raw_key).digest()
+
+def encrypt_data(data: str) -> str:
+    if not data: return ""
+    key = get_machine_key()
+    iv = os.urandom(16)
+    cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=default_backend())
+    encryptor = cipher.encryptor()
+    padder = padding.PKCS7(algorithms.AES.block_size).padder()
+    padded_data = padder.update(data.encode()) + padder.finalize()
+    ct = encryptor.update(padded_data) + encryptor.finalize()
+    return base64.b64encode(iv + ct).decode('utf-8')
+
+def decrypt_data(b64_ct: str) -> str:
+    if not b64_ct: return ""
+    try:
+        raw_data = base64.b64decode(b64_ct.encode('utf-8'))
+        iv = raw_data[:16]
+        ct = raw_data[16:]
+        key = get_machine_key()
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=default_backend())
+        decryptor = cipher.decryptor()
+        padded_data = decryptor.update(ct) + decryptor.finalize()
+        unpadder = padding.PKCS7(algorithms.AES.block_size).unpadder()
+        data = unpadder.update(padded_data) + unpadder.finalize()
+        return data.decode()
+    except Exception:
+        return ""
 
 class CatLockApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         
         self.title("CatLock 🐱")
-        self.geometry("500x560")
+        self.geometry("540x800")
         self.resizable(False, False)
         
-        # Determine icon path dynamically
-        icon_path = "ıcon.ico"
-        if os.path.exists(icon_path):
-            self.iconbitmap(icon_path)
-        
+        try:
+            icon_path = resource_path("ıcon.ico")
+            if os.path.exists(icon_path):
+                self.iconbitmap(icon_path)
+        except Exception:
+            pass
+            
         self.bg_path = ""
         self.bg_type = "gif"
         self.password_hash = ""
-        self.auto_lock_time = 0 # in minutes
-        self.is_locked = False
+        self.auto_lock_time = 0
+        self.security_question = ""
+        self.security_answer_hash = ""
+        self.lang = "en"
         
+        self.is_locked = False
         self.wrong_attempts = 0
         self.lockout_until = 0
-        
-        self.last_activity = time.time()
+        self.last_heartbeat = time.time()
+        self.secondary_monitors = []
         
         self.load_config()
-        self.start_activity_listeners()
         
-        # Build the main UI
+        self.after(1000, self.heartbeat)
+        self.watchdog = threading.Thread(target=self.watchdog_loop, daemon=True)
+        self.watchdog.start()
+        
         self.setup_main_ui()
         self.check_auto_lock()
-        
-    def start_activity_listeners(self):
-        try:
-            self.mouse_listener = mouse.Listener(on_move=self.on_activity, on_click=self.on_activity, on_scroll=self.on_activity)
-            self.kbd_listener = keyboard.Listener(on_press=self.on_activity)
-            self.mouse_listener.start()
-            self.kbd_listener.start()
-        except:
-            pass # fallback if pynput fails
 
-    def on_activity(self, *args):
-        self.last_activity = time.time()
+    def t(self, key):
+        return LANG.get(self.lang, LANG["en"]).get(key, key)
 
-    def check_auto_lock(self):
-        if not self.is_locked and self.auto_lock_time > 0 and self.password_hash:
-            # Check if idle time exceeded auto_lock_time (in seconds)
-            if time.time() - self.last_activity > self.auto_lock_time * 60:
-                self.lock_screen(auto=True)
-        self.after(5000, self.check_auto_lock)
-        
+    def toggle_lang(self):
+        self.lang = "tr" if self.lang == "en" else "en"
+        self.save_config()
+        self.setup_main_ui()
+
     def load_config(self):
         if os.path.exists(CONFIG_FILE):
             try:
@@ -120,8 +222,13 @@ class CatLockApp(ctk.CTk):
                     self.bg_type = config.get("bg_type", "gif")
                     self.password_hash = config.get("password_hash", "")
                     self.auto_lock_time = config.get("auto_lock_time", 0)
-            except:
-                pass
+                    self.security_question = config.get("sq", "")
+                    self.security_answer_hash = config.get("sa_hash", "")
+                    self.lang = config.get("lang", "en")
+            except Exception:
+                messagebox.showwarning("Warning", "Config file corrupted or missing. Starting fresh.")
+        else:
+            self.save_config()
 
     def save_config(self):
         try:
@@ -130,156 +237,206 @@ class CatLockApp(ctk.CTk):
                     "bg_path": self.bg_path, 
                     "bg_type": self.bg_type,
                     "password_hash": self.password_hash,
-                    "auto_lock_time": self.auto_lock_time
+                    "auto_lock_time": self.auto_lock_time,
+                    "sq": self.security_question,
+                    "sa_hash": self.security_answer_hash,
+                    "lang": self.lang
                 }, f)
-        except:
+        except Exception:
             pass
+
+    def get_idle_duration(self):
+        if sys.platform == "win32":
+            class LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+            lii = LASTINPUTINFO()
+            lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+            ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii))
+            millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+            return millis / 1000
+        return 0
+
+    def check_auto_lock(self):
+        if not self.is_locked and self.auto_lock_time > 0 and self.password_hash:
+            if self.get_idle_duration() > self.auto_lock_time * 60:
+                self.lock_screen(auto=True)
+        self.after(5000, self.check_auto_lock)
+
+    def prevent_sleep(self):
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+            except: pass
+
+    def allow_sleep(self):
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            except: pass
+
+    def block_keys(self):
+        pass
+
+    def unblock_keys(self):
+        pass
+
+    def heartbeat(self):
+        self.last_heartbeat = time.time()
+        self.after(1000, self.heartbeat)
+
+    def watchdog_loop(self):
+        while True:
+            time.sleep(1)
+            if self.is_locked and (time.time() - self.last_heartbeat > 10):
+                os._exit(1)
+
+    def blackout_secondary_monitors(self):
+        if 'screeninfo' in sys.modules:
+            try:
+                monitors = get_monitors()
+                for m in monitors:
+                    if not m.is_primary:
+                        top = ctk.CTkToplevel(self)
+                        top.geometry(f"{m.width}x{m.height}+{m.x}+{m.y}")
+                        top.overrideredirect(True)
+                        top.configure(fg_color="#000000")
+                        top.attributes("-topmost", True)
+                        top.protocol("WM_DELETE_WINDOW", lambda: None)
+                        top.bind("<Button-1>", self.show_unlock_panel)
+                        top.bind("<KeyPress>", self.show_unlock_panel)
+                        self.secondary_monitors.append(top)
+            except: pass
+
+    def restore_monitors(self):
+        for top in self.secondary_monitors:
+            top.destroy()
+        self.secondary_monitors.clear()
 
     def clear_window(self):
         for widget in self.winfo_children():
             widget.destroy()
 
-    def get_english_date(self):
+    def get_date_str(self):
         t = time.localtime()
-        day_name = EN_DAYS[t.tm_wday]
-        month_name = EN_MONTHS[t.tm_mon - 1]
-        return f"{day_name}, {month_name} {t.tm_mday}"
+        if self.lang == "en":
+            EN_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+            day_name = EN_DAYS[t.tm_wday]
+            month_name = EN_MONTHS[t.tm_mon - 1]
+            return f"{day_name}, {month_name} {t.tm_mday}"
+        else:
+            TR_DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+            TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+            day_name = TR_DAYS[t.tm_wday]
+            month_name = TR_MONTHS[t.tm_mon - 1]
+            return f"{t.tm_mday} {month_name} {day_name}"
 
     def setup_main_ui(self):
         self.is_locked = False
+        self.allow_sleep()
+        self.unblock_keys()
+        self.restore_monitors()
+        
         self.clear_window()
         self.state('normal')
         self.attributes("-fullscreen", False)
         self.attributes("-topmost", False)
         
-        # Intercept close button to hide to tray instead
         self.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self.unbind("<Button-1>")
         self.unbind("<Escape>")
         
         self.configure(fg_color=C_BG_NIGHT)
         
-        main_frame = ctk.CTkFrame(self, fg_color="#21152B", corner_radius=15, width=460, height=540)
-        main_frame.place(relx=0.5, rely=0.5, anchor="center")
+        # Main Scrollable Container to fit all elements
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.pack(expand=True, fill="both")
         
-        title_lbl = ctk.CTkLabel(main_frame, text="CatLock 🐱", font=ctk.CTkFont(family=FONT_FAMILY, size=28, weight="bold"), text_color=C_CLOCK)
-        title_lbl.place(x=230, y=30, anchor="center")
+        # Main Card
+        main_frame = ctk.CTkFrame(scroll, fg_color=C_PANEL, corner_radius=20, border_color=C_PANEL_BORDER, border_width=1)
+        main_frame.pack(pady=30, padx=20, fill="x")
         
-        # Password Setting
-        y_offset = 70
+        # Header
+        header_frame = ctk.CTkFrame(main_frame, fg_color="transparent")
+        header_frame.pack(fill="x", padx=28, pady=(28, 16))
+        
+        title_lbl = ctk.CTkLabel(header_frame, text=self.t("title"), font=ctk.CTkFont(family=FONT_FAMILY, size=28, weight="bold"), text_color=C_CLOCK)
+        title_lbl.pack(side="left")
+        
+        lang_btn = ctk.CTkButton(header_frame, text=self.t("lang_toggle"), width=60, height=30, fg_color="transparent", border_width=1, border_color=C_BORDER, command=self.toggle_lang)
+        lang_btn.pack(side="right")
+        
+        def create_divider(parent):
+            ctk.CTkFrame(parent, height=1, fg_color=C_BORDER).pack(fill="x", padx=28, pady=(8, 16))
+            
+        def create_section_lbl(parent, text):
+            ctk.CTkLabel(parent, text=text.upper(), font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="normal"), text_color=C_DATE, anchor="w").pack(fill="x", padx=28)
+            create_divider(parent)
+
+        # Password Section
+        create_section_lbl(main_frame, self.t("set_pwd"))
         if not self.password_hash:
-            pwd_lbl = ctk.CTkLabel(main_frame, text="Set Lock Password (Min 4 chars):", font=ctk.CTkFont(family=FONT_FAMILY, size=13), text_color=C_DATE)
-            pwd_lbl.place(x=30, y=y_offset)
+            self.pwd_entry = ctk.CTkEntry(main_frame, placeholder_text="Enter password...", show="*", height=44, corner_radius=10, border_color=C_BORDER, fg_color=C_ENTRY_BG)
+            self.pwd_entry.pack(fill="x", padx=28, pady=(0, 10))
             
-            self.pwd_entry = ctk.CTkEntry(main_frame, placeholder_text="Enter new password...", show="*", height=35, width=400, border_color=C_BORDER)
-            self.pwd_entry.place(x=30, y=y_offset+30)
-            
-            self.pwd_confirm = ctk.CTkEntry(main_frame, placeholder_text="Confirm new password...", show="*", height=35, width=400, border_color=C_BORDER)
-            self.pwd_confirm.place(x=30, y=y_offset+75)
-            
-            y_offset += 130
+            self.pwd_confirm = ctk.CTkEntry(main_frame, placeholder_text="Confirm password...", show="*", height=44, corner_radius=10, border_color=C_BORDER, fg_color=C_ENTRY_BG)
+            self.pwd_confirm.pack(fill="x", padx=28, pady=(0, 16))
         else:
-            pwd_lbl = ctk.CTkLabel(main_frame, text="Password is set. Ready to lock.", font=ctk.CTkFont(family=FONT_FAMILY, size=13), text_color=C_SUCCESS)
-            pwd_lbl.place(x=30, y=y_offset)
-            
-            reset_btn = ctk.CTkButton(main_frame, text="Reset Password", fg_color="transparent", border_width=1, border_color=C_BORDER, text_color=C_CLOCK, hover_color=C_PANEL, height=30, width=120, command=self.reset_password)
-            reset_btn.place(x=310, y=y_offset-5)
-            y_offset += 40
+            ctk.CTkLabel(main_frame, text=self.t("pwd_set"), font=ctk.CTkFont(family=FONT_FAMILY, size=13), text_color=C_SUCCESS, anchor="w").pack(fill="x", padx=28)
+            reset_btn = ctk.CTkButton(main_frame, text=self.t("reset"), fg_color="transparent", border_width=1, border_color=C_BORDER, hover_color="#2D1B33", height=46, corner_radius=12, command=self.reset_password)
+            reset_btn.pack(fill="x", padx=28, pady=(10, 16))
+
+        # Recovery Section
+        create_section_lbl(main_frame, self.t("recovery"))
+        self.sq_entry = ctk.CTkEntry(main_frame, placeholder_text=self.t("sq_ph"), height=44, corner_radius=10, border_color=C_BORDER, fg_color=C_ENTRY_BG)
+        self.sq_entry.insert(0, self.security_question)
+        self.sq_entry.pack(fill="x", padx=28, pady=(0, 10))
         
-        # Separator
-        ctk.CTkFrame(main_frame, height=2, width=420, fg_color=C_BORDER).place(x=20, y=y_offset)
-        y_offset += 20
-        
-        # Background Section
-        bg_lbl = ctk.CTkLabel(main_frame, text="Background Media:", font=ctk.CTkFont(family=FONT_FAMILY, size=13), text_color=C_DATE)
-        bg_lbl.place(x=30, y=y_offset)
-        
-        img_btn = ctk.CTkButton(main_frame, text="Browse Image/GIF", fg_color=C_PANEL, hover_color=C_BORDER, width=190,
-                                command=lambda: self.browse_media("image"))
-        img_btn.place(x=30, y=y_offset+30)
-        
-        vid_btn = ctk.CTkButton(main_frame, text="Browse Video", fg_color=C_PANEL, hover_color=C_BORDER, width=190,
-                                command=lambda: self.browse_media("video"))
-        vid_btn.place(x=240, y=y_offset+30)
-        
-        self.thumb_lbl = ctk.CTkLabel(main_frame, text="", width=60, height=60, fg_color="#1A1025", corner_radius=5)
-        self.thumb_lbl.place(x=30, y=y_offset+75)
-        
-        display_path = os.path.basename(self.bg_path) if self.bg_path else "Default (Sakura Cat)"
-        self.bg_path_lbl = ctk.CTkLabel(main_frame, text=display_path, text_color="gray", font=ctk.CTkFont(family=FONT_FAMILY, size=11), width=320, anchor="w")
-        self.bg_path_lbl.place(x=100, y=y_offset+95)
-        
-        self.update_thumbnail()
-        y_offset += 150
-        
-        # Separator
-        ctk.CTkFrame(main_frame, height=2, width=420, fg_color=C_BORDER).place(x=20, y=y_offset)
-        y_offset += 20
-        
-        # Auto-Lock settings
-        auto_lbl = ctk.CTkLabel(main_frame, text="Auto-Lock Timer (Minutes, 0 to disable):", font=ctk.CTkFont(family=FONT_FAMILY, size=13), text_color=C_DATE)
-        auto_lbl.place(x=30, y=y_offset)
-        
-        self.auto_entry = ctk.CTkEntry(main_frame, width=80, height=30)
+        self.sa_entry = ctk.CTkEntry(main_frame, placeholder_text=self.t("sa_ph"), show="*", height=44, corner_radius=10, border_color=C_BORDER, fg_color=C_ENTRY_BG)
+        self.sa_entry.pack(fill="x", padx=28, pady=(0, 16))
+
+        # Auto Lock
+        create_section_lbl(main_frame, self.t("auto_lock"))
+        self.auto_entry = ctk.CTkEntry(main_frame, width=80, height=44, corner_radius=10, border_color=C_BORDER, fg_color=C_ENTRY_BG)
         self.auto_entry.insert(0, str(self.auto_lock_time))
-        self.auto_entry.place(x=350, y=y_offset-5)
-        
-        y_offset += 40
-        
-        # Lock and Exit Buttons
-        lock_btn = ctk.CTkButton(main_frame, text="LOCK SCREEN", fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, 
-                                 height=45, width=400, font=ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold"), command=self.lock_screen)
-        lock_btn.place(x=30, y=430)
+        self.auto_entry.pack(padx=28, pady=(0, 20), anchor="w")
 
-        exit_btn = ctk.CTkButton(main_frame, text="EXIT APP", fg_color="#424242", hover_color="#212121", 
-                                 height=35, width=400, font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"), command=self.quit_app)
-        exit_btn.place(x=30, y=485)
+        # Bottom Buttons
+        btn_frame = ctk.CTkFrame(scroll, fg_color="transparent")
+        btn_frame.pack(fill="x", padx=20, pady=(0, 30))
         
-        version_lbl = ctk.CTkLabel(main_frame, text="v2.0 · CatLock", font=ctk.CTkFont(family=FONT_FAMILY, size=10), text_color="gray")
-        version_lbl.place(x=370, y=520)
+        lock_btn = ctk.CTkButton(btn_frame, text=self.t("lock_btn"), fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, height=52, corner_radius=14, font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"), command=self.lock_screen)
+        lock_btn.pack(fill="x", pady=(0, 10))
 
-    def update_thumbnail(self):
-        target = self.bg_path if self.bg_path and os.path.exists(self.bg_path) else DEFAULT_BG
-        try:
-            pil_img = None
-            if target.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.gif')):
-                pil_img = Image.open(target).convert("RGBA").resize((60, 60), Image.Resampling.LANCZOS)
-            elif target.lower().endswith(('.mp4', '.avi', '.mov', '.mkv')):
-                cap = cv2.VideoCapture(target)
-                ret, frame = cap.read()
-                if ret:
-                    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    pil_img = Image.fromarray(frame).convert("RGBA").resize((60, 60), Image.Resampling.LANCZOS)
-                cap.release()
-                
-            if pil_img:
-                ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(60, 60))
-                self.thumb_lbl.configure(image=ctk_img)
-        except Exception as e:
-            pass
+        exit_btn = ctk.CTkButton(btn_frame, text=self.t("exit_btn"), fg_color="transparent", border_width=1, border_color="#555", text_color="#AAA", hover_color="#333", height=46, corner_radius=12, font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"), command=self.quit_app)
+        exit_btn.pack(fill="x")
+        
+        version_lbl = ctk.CTkLabel(scroll, text="CatLock v3.0", font=ctk.CTkFont(family=FONT_FAMILY, size=10), text_color="gray")
+        version_lbl.pack(side="right", padx=20)
 
     def reset_password(self):
         self.password_hash = ""
+        self.security_question = ""
+        self.security_answer_hash = ""
         self.save_config()
         self.setup_main_ui()
 
     def hide_to_tray(self):
-        # Save auto lock time
         try:
             self.auto_lock_time = int(self.auto_entry.get())
         except:
             self.auto_lock_time = 0
         self.save_config()
-        
         self.withdraw()
         
         if 'pystray' in sys.modules:
-            image = Image.open("ıcon.ico") if os.path.exists("ıcon.ico") else Image.new('RGB', (64, 64), color = (233, 30, 140))
+            icon_path = resource_path("ıcon.ico")
+            image = Image.open(icon_path) if os.path.exists(icon_path) else Image.new('RGB', (64, 64), color = (233, 30, 140))
             menu = (item('Open', self.show_from_tray), item('Quit', self.quit_app))
             self.tray_icon = pystray.Icon("name", image, "CatLock", menu)
             threading.Thread(target=self.tray_icon.run, daemon=True).start()
         else:
-            self.quit_app() # If pystray fails, just exit on close
+            self.quit_app()
 
     def show_from_tray(self):
         if hasattr(self, 'tray_icon'):
@@ -292,23 +449,6 @@ class CatLockApp(ctk.CTk):
         self.quit()
         sys.exit(0)
 
-    def browse_media(self, m_type):
-        if m_type == "image":
-            file_path = filedialog.askopenfilename(filetypes=[("Image/GIF Files", "*.png;*.jpg;*.jpeg;*.bmp;*.gif")])
-            if file_path:
-                self.bg_path = file_path
-                self.bg_type = "gif" if file_path.lower().endswith(".gif") else "image"
-        else:
-            file_path = filedialog.askopenfilename(filetypes=[("Video Files", "*.mp4;*.avi;*.mov;*.mkv;*.webm")])
-            if file_path:
-                self.bg_path = file_path
-                self.bg_type = "video"
-                
-        if file_path:
-            self.bg_path_lbl.configure(text=os.path.basename(self.bg_path))
-            self.update_thumbnail()
-            self.save_config()
-
     def lock_screen(self, auto=False):
         if not auto:
             try:
@@ -316,19 +456,30 @@ class CatLockApp(ctk.CTk):
             except:
                 self.auto_lock_time = 0
                 
-        if not self.password_hash:
-            pwd = self.pwd_entry.get()
-            confirm = self.pwd_confirm.get()
-            if not pwd or len(pwd) < 4:
-                messagebox.showwarning("Warning", "Password must be at least 4 characters long.")
-                return
-            if pwd != confirm:
-                messagebox.showwarning("Warning", "Passwords do not match.")
-                return
-            self.password_hash = get_hash(pwd)
+            if not self.password_hash:
+                pwd = self.pwd_entry.get()
+                confirm = self.pwd_confirm.get()
+                if not pwd or len(pwd) < 4:
+                    messagebox.showwarning("Warning", self.t("err_short"))
+                    return
+                if pwd != confirm:
+                    messagebox.showwarning("Warning", self.t("err_match"))
+                    return
+                self.password_hash = get_hash(pwd)
+            
+            # Save recovery info
+            if hasattr(self, 'sq_entry') and self.sq_entry.winfo_exists():
+                self.security_question = self.sq_entry.get()
+                ans = self.sa_entry.get()
+                if ans:
+                    self.security_answer_hash = hashlib.sha256(ans.strip().lower().encode()).hexdigest()
+                
             self.save_config()
             
         self.is_locked = True
+        self.prevent_sleep()
+        self.block_keys()
+        self.blackout_secondary_monitors()
         
         if hasattr(self, 'tray_icon'):
             self.tray_icon.stop()
@@ -337,64 +488,53 @@ class CatLockApp(ctk.CTk):
 
     def setup_lock_ui(self):
         self.clear_window()
-        self.deiconify() # Ensure it's visible if it was in tray
-        
+        self.deiconify() 
         self.state('zoomed')
         self.attributes("-fullscreen", True)
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", lambda: None)
         self.configure(fg_color=C_BG_NIGHT)
         
-        self.media_running = True
-        self.video_cap = None
         self.is_panel_visible = False
+        self.media_running = True
         
-        # Use tk.Canvas to achieve true background transparency for text over the image
+        self.focus_force()
+        self.grab_set()
+        self.update_idletasks()
+        
+        self.screen_w = self.winfo_screenwidth()
+        self.screen_h = self.winfo_screenheight()
+        
         self.canvas = tk.Canvas(self, bg=C_BG_NIGHT, highlightthickness=0)
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
-        self.canvas.bind("<Button-1>", self.show_unlock_panel)
-        
         self.bg_image_id = self.canvas.create_image(0, 0, anchor="nw")
-        self.current_tk_image = None
         
         self.start_background_media()
         
-        self.update_idletasks()
-        self.screen_w = self.winfo_screenwidth()
-        self.screen_h = self.winfo_screenheight()
         cx = self.screen_w / 2
+        cy = self.screen_h / 2
         
-        # The user wanted the darkest color from the default image, let's use #1A1025 (very dark purple-black)
-        clock_color = "#1A1025"
+        self.clock_id = self.canvas.create_text(cx, cy - 120, text="", font=(FONT_LIGHT, 120), fill=C_CLOCK)
+        self.date_id = self.canvas.create_text(cx, cy + 20, text="", font=(FONT_FAMILY, 24), fill=C_DATE)
         
-        self.clock_id = self.canvas.create_text(cx, self.screen_h * 0.38, text="", font=(FONT_LIGHT, 120), fill=clock_color)
-        self.date_id = self.canvas.create_text(cx, self.screen_h * 0.38 + 90, text="", font=(FONT_FAMILY, 20), fill=clock_color)
-        self.update_clock()
-        
-        # Hint text
-        self.hint_id = self.canvas.create_text(cx, self.screen_h * 0.85, text="Tap screen to unlock", font=(FONT_FAMILY, 14), fill=C_DATE)
-        self.do_hint_pulse()
-        
-        # Lock icon (initially far below)
-        self.icon_id = self.canvas.create_text(cx, self.screen_h * 1.5, text="🔒", font=("Arial", 30), fill=clock_color)
-        
-        # Error text
-        self.error_id = self.canvas.create_text(cx, self.screen_h * 1.5, text="", font=(FONT_FAMILY, 13), fill=C_ERROR)
-        
-        # Password entry frame (No big background panel anymore)
-        self.entry_frame = ctk.CTkFrame(self, fg_color="transparent")
-        
-        self.unlock_entry = ctk.CTkEntry(self.entry_frame, placeholder_text="Enter password...", show="●", width=200, height=45, corner_radius=22, font=ctk.CTkFont(size=18), justify="center", border_color=C_BORDER, fg_color="#1A1025")
-        self.unlock_entry.pack(side="left", padx=(0, 10))
+        self.unlock_entry = ctk.CTkEntry(self.canvas, placeholder_text="Password...", show="●", width=200, height=40, corner_radius=20, font=ctk.CTkFont(size=14), justify="center", border_color=C_BORDER, fg_color=C_ENTRY_BG, bg_color=C_BG_NIGHT)
+        self.unlock_entry.place(relx=0.5, rely=0.9, x=-50, anchor="center")
         self.unlock_entry.bind('<Return>', lambda e: self.unlock_action())
         self.unlock_entry.bind('<FocusIn>', lambda e: self.unlock_entry.configure(border_color=C_ACCENT))
         self.unlock_entry.bind('<FocusOut>', lambda e: self.unlock_entry.configure(border_color=C_BORDER))
         
-        self.show_pwd_btn = ctk.CTkButton(self.entry_frame, text="👁", width=40, height=40, corner_radius=20, fg_color="#1A1025", hover_color=C_BORDER, command=self.toggle_pwd_visibility)
-        self.show_pwd_btn.pack(side="left")
+        self.show_pwd_btn = ctk.CTkButton(self.canvas, text="👁", width=40, height=40, corner_radius=20, fg_color=C_ENTRY_BG, border_color=C_BORDER, border_width=1, hover_color=C_PANEL, command=self.toggle_pwd_visibility, bg_color=C_BG_NIGHT)
+        self.show_pwd_btn.place(relx=0.5, rely=0.9, x=80, anchor="center")
+
+        if self.security_question and self.security_answer_hash:
+            self.forgot_btn = ctk.CTkButton(self.canvas, text=self.t("forgot"), height=40, corner_radius=20, fg_color="transparent", text_color=C_DATE, hover_color=C_PANEL, command=self.trigger_recovery, bg_color=C_BG_NIGHT)
+            self.forgot_btn.place(relx=0.5, rely=0.9, x=180, anchor="center")
+            
+        self.error_lbl = ctk.CTkLabel(self.canvas, text="", font=ctk.CTkFont(family=FONT_FAMILY, size=16), text_color=C_ERROR, bg_color=C_BG_NIGHT)
+        self.error_lbl.place(relx=0.5, rely=0.95, anchor="center")
         
-        # Bind Escape to hide panel
-        self.bind("<Escape>", self.hide_unlock_panel)
+        self.update_clock()
+        self.unlock_entry.focus_force()
 
     def toggle_pwd_visibility(self):
         if self.unlock_entry.cget("show") == "":
@@ -402,176 +542,73 @@ class CatLockApp(ctk.CTk):
         else:
             self.unlock_entry.configure(show="")
 
-    def do_hint_pulse(self, step=0, increasing=True):
-        if self.is_panel_visible or not self.winfo_exists(): return
-        
-        # Simulate fading via hex color steps
-        r = 244 - int(step * 10)
-        g = 167 - int(step * 10)
-        b = 195 - int(step * 10)
-        hex_color = f"#{max(0, r):02x}{max(0, g):02x}{max(0, b):02x}"
-        self.canvas.itemconfig(self.hint_id, fill=hex_color)
-        
-        if increasing:
-            if step >= 10: increasing = False
-            else: step += 1
-        else:
-            if step <= 0: increasing = True
-            else: step -= 1
-            
-        self.after(50, self.do_hint_pulse, step, increasing)
-
     def start_background_media(self):
-        target_path = self.bg_path
-        target_type = self.bg_type
-        
-        if not target_path or not os.path.exists(target_path):
-            target_path = DEFAULT_BG
-            target_type = "gif"
-            
+        target_path = DEFAULT_BG
         if not os.path.exists(target_path):
-            self.canvas.configure(bg=C_BG_NIGHT)
             return
 
-        self.update_idletasks()
-        screen_w = self.winfo_screenwidth()
-        screen_h = self.winfo_screenheight()
-
         try:
-            if target_type == "image":
-                pil_img = Image.open(target_path).resize((screen_w, screen_h), Image.Resampling.LANCZOS)
-                self.current_tk_image = ImageTk.PhotoImage(pil_img)
-                self.canvas.itemconfig(self.bg_image_id, image=self.current_tk_image)
-                
-            elif target_type == "gif":
-                self.gif_frames = []
-                img = Image.open(target_path)
-                for frame in ImageSequence.Iterator(img):
-                    f = frame.copy().convert("RGBA").resize((screen_w, screen_h), Image.Resampling.LANCZOS)
-                    self.gif_frames.append(ImageTk.PhotoImage(f))
-                self.gif_index = 0
-                self.play_gif()
-                
-            elif target_type == "video":
-                self.video_cap = cv2.VideoCapture(target_path)
-                self.play_video()
-        except Exception as e:
-            print("Media load error:", e)
+            self.gif_frames = []
+            img = Image.open(target_path)
+            for frame in ImageSequence.Iterator(img):
+                dur = frame.info.get('duration', 50)
+                if dur < 10: dur = 50
+                f = frame.copy().convert("RGBA").resize((self.screen_w, self.screen_h), Image.Resampling.LANCZOS)
+                self.gif_frames.append((ImageTk.PhotoImage(f), dur))
+            
+            self.gif_index = 0
+            self.play_gif()
+        except Exception:
+            pass
 
     def play_gif(self):
-        if not self.media_running: return
-        if self.gif_frames:
-            self.current_tk_image = self.gif_frames[self.gif_index]
-            self.canvas.itemconfig(self.bg_image_id, image=self.current_tk_image)
+        if not hasattr(self, 'media_running') or not self.media_running: return
+        if hasattr(self, 'gif_frames') and self.gif_frames:
+            tk_img, dur = self.gif_frames[self.gif_index]
+            self.canvas.itemconfig(self.bg_image_id, image=tk_img)
             self.gif_index = (self.gif_index + 1) % len(self.gif_frames)
-            self.after(50, self.play_gif) # standard ~20fps
-
-    def play_video(self):
-        if not self.media_running or not self.video_cap: return
-        ret, frame = self.video_cap.read()
-        if not ret:
-            self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ret, frame = self.video_cap.read()
-            if not ret: return
-            
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        pil_img = Image.fromarray(frame)
-        
-        screen_w = self.winfo_screenwidth()
-        screen_h = self.winfo_screenheight()
-        
-        self.current_tk_image = ImageTk.PhotoImage(pil_img.resize((screen_w, screen_h), Image.Resampling.LANCZOS))
-        self.canvas.itemconfig(self.bg_image_id, image=self.current_tk_image)
-        self.after(33, self.play_video) # ~30fps
+            self.after(dur, self.play_gif)
 
     def update_clock(self):
         if hasattr(self, 'canvas') and self.canvas.winfo_exists():
-            current_time = time.strftime("%H:%M")
-            self.canvas.itemconfig(self.clock_id, text=current_time)
-            self.canvas.itemconfig(self.date_id, text=self.get_english_date())
+            now = time.localtime()
+            time_str = time.strftime("%H:%M", now)
+            self.canvas.itemconfig(self.clock_id, text=time_str)
+            self.canvas.itemconfig(self.date_id, text=self.get_date_str())
             self.after(1000, self.update_clock)
 
-    def show_unlock_panel(self, event=None):
-        if self.is_panel_visible: return
-        self.is_panel_visible = True
-        self.canvas.itemconfig(self.hint_id, state="hidden")
-        
-        self.panel_target_rely = 0.6
-        target_y = self.screen_h * self.panel_target_rely
-        
-        # Slide up animation
-        def slide(current_y):
-            if current_y <= target_y:
-                self.entry_frame.place(relx=0.5, y=target_y, anchor="center")
-                self.canvas.coords(self.icon_id, self.screen_w/2, target_y - 60)
-                self.canvas.coords(self.error_id, self.screen_w/2, target_y + 50)
-                self.unlock_entry.focus_set()
-                return
-            
-            self.entry_frame.place(relx=0.5, y=current_y, anchor="center")
-            self.canvas.coords(self.icon_id, self.screen_w/2, current_y - 60)
-            self.canvas.coords(self.error_id, self.screen_w/2, current_y + 50)
-            self.after(10, slide, current_y - (self.screen_h*0.02))
-            
-        start_y = self.screen_h * 1.2
-        self.entry_frame.place(relx=0.5, y=start_y, anchor="center")
-        slide(start_y)
-
-    def hide_unlock_panel(self, event=None):
-        if not self.is_panel_visible: return
-        self.is_panel_visible = False
-        self.unlock_entry.delete(0, 'end')
-        
-        target_y = self.screen_h * self.panel_target_rely
-        
-        def slide_down(current_y):
-            if current_y >= self.screen_h * 1.2:
-                self.entry_frame.place_forget()
-                self.canvas.itemconfig(self.hint_id, state="normal")
-                self.do_hint_pulse()
-                return
-            
-            self.entry_frame.place(relx=0.5, y=current_y, anchor="center")
-            self.canvas.coords(self.icon_id, self.screen_w/2, current_y - 60)
-            self.canvas.coords(self.error_id, self.screen_w/2, current_y + 50)
-            self.after(10, slide_down, current_y + (self.screen_h*0.03))
-            
-        slide_down(target_y)
-
     def do_error_shake(self):
-        # Sine wave smooth shake
-        def shake(t=0):
-            target_y = self.screen_h * self.panel_target_rely
-            if t >= math.pi * 4: # 2 cycles
-                self.entry_frame.place(relx=0.5, y=target_y, x=0, anchor="center")
-                self.canvas.coords(self.icon_id, self.screen_w/2, target_y - 60)
-                self.canvas.coords(self.error_id, self.screen_w/2, target_y + 50)
-                self.unlock_entry.focus_set()
-                self.unlock_entry.configure(border_color=C_BORDER)
+        def flash(t=0):
+            offset = 15 if t % 2 == 0 else -15
+            if t >= 6: 
+                offset = 0
+            self.unlock_entry.place(relx=0.5, rely=0.9, x=-50 + offset, anchor="center")
+            self.show_pwd_btn.place(relx=0.5, rely=0.9, x=80 + offset, anchor="center")
+            if hasattr(self, 'forgot_btn') and self.forgot_btn.winfo_exists():
+                self.forgot_btn.place(relx=0.5, rely=0.9, x=180 + offset, anchor="center")
+            
+            if t >= 6: 
+                self.error_lbl.configure(text="")
+                self.unlock_entry.configure(state="normal")
+                self.unlock_entry.focus_force()
                 return
             
-            amplitude = 15 * math.exp(-t/2.5) # Dampened oscillation
-            offset = math.sin(t * 4) * amplitude
+            color = C_ERROR if t % 2 == 0 else C_BORDER
+            self.unlock_entry.configure(border_color=color)
+            self.after(100, flash, t + 1)
             
-            self.entry_frame.place(relx=0.5, y=target_y, x=offset, anchor="center")
-            self.canvas.coords(self.icon_id, (self.screen_w/2) + offset, target_y - 60)
-            self.canvas.coords(self.error_id, (self.screen_w/2) + offset, target_y + 50)
-            
-            self.unlock_entry.configure(border_color=C_ERROR if int(t*4)%2==0 else C_BORDER)
-            self.after(15, shake, t + 0.2)
-            
-        shake()
+        self.unlock_entry.configure(state="disabled")
+        flash()
 
     def handle_lockout(self, remaining):
-        if remaining <= 0:
+        if remaining > 0:
+            self.error_lbl.configure(text=self.t("lockout").replace("{x}", str(remaining)), text_color=C_ERROR)
+            self.after(1000, lambda: self.handle_lockout(remaining - 1))
+        else:
             self.wrong_attempts = 0
-            self.canvas.itemconfig(self.error_id, text="")
+            self.error_lbl.configure(text="")
             self.unlock_entry.configure(state="normal")
-            self.unlock_entry.focus_set()
-            return
-            
-        self.canvas.itemconfig(self.error_id, text=f"Too many attempts. Wait {remaining}s")
-        self.after(1000, self.handle_lockout, remaining - 1)
+            self.unlock_entry.focus_force()
 
     def unlock_action(self):
         if time.time() < self.lockout_until:
@@ -579,24 +616,7 @@ class CatLockApp(ctk.CTk):
             
         pwd = self.unlock_entry.get()
         if get_hash(pwd) == self.password_hash:
-            # Success Animation
-            self.unlock_entry.configure(border_color=C_SUCCESS)
-            self.canvas.itemconfig(self.error_id, text="Unlocked!", fill=C_SUCCESS)
-            
-            def fade_out(opacity_level):
-                if opacity_level >= 10:
-                    self.media_running = False
-                    if self.video_cap:
-                        self.video_cap.release()
-                    self.setup_main_ui()
-                    return
-                # Simulate fade out by overlaying a frame
-                fade_frame = ctk.CTkFrame(self, fg_color=C_BG_NIGHT, corner_radius=0)
-                fade_frame.place(x=0, y=0, relwidth=1, relheight=1)
-                fade_frame.lift()
-                self.after(30, fade_out, opacity_level + 1)
-                
-            self.after(200, fade_out, 0)
+            self.success_unlock()
         else:
             self.unlock_entry.delete(0, 'end')
             self.wrong_attempts += 1
@@ -605,8 +625,30 @@ class CatLockApp(ctk.CTk):
                 self.lockout_until = time.time() + 30
                 self.handle_lockout(30)
             else:
-                self.canvas.itemconfig(self.error_id, text=f"Incorrect Password! ({5 - self.wrong_attempts} tries left)", fill=C_ERROR)
+                self.error_lbl.configure(text=self.t("incorrect").replace("{x}", str(5 - self.wrong_attempts)), text_color=C_ERROR)
                 self.do_error_shake()
+
+    def minimize_after_unlock(self):
+        self.media_running = False
+        self.is_locked = False
+        self.allow_sleep()
+        self.unblock_keys()
+        self.restore_monitors()
+        os._exit(0)
+
+    def success_unlock(self):
+        self.unlock_entry.configure(border_color=C_SUCCESS)
+        self.error_lbl.configure(text=self.t("unlocked"), text_color=C_SUCCESS)
+        self.after(500, self.minimize_after_unlock)
+
+    def trigger_recovery(self):
+        if self.security_question and self.security_answer_hash:
+            dialog = ctk.CTkInputDialog(text=self.security_question, title="Recovery")
+            ans = dialog.get_input()
+            if ans and hashlib.sha256(ans.strip().lower().encode()).hexdigest() == self.security_answer_hash:
+                self.success_unlock()
+            else:
+                self.error_lbl.configure(text=self.t("wrong_ans"), text_color=C_ERROR)
 
 if __name__ == "__main__":
     ctk.set_appearance_mode("Dark")
